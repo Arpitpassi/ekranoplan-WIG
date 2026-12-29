@@ -4,6 +4,8 @@ An RC-scale wing-in-ground-effect (WIG) craft, or ekranoplan, with an ESP32 flig
 
 Third-year minor project for Control Systems, Department of Electronics and Communication Engineering, National Institute of Technology Goa.
 
+DEMO VID:-https://youtu.be/YgxtHp3kTcw
+
 ![Flight prototype in a low-level test run](images/flight.jpg)
 
 ## Overview
