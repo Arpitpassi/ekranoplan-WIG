@@ -1,0 +1,636 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs,array,tabularx}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{caption}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\usepackage{enumitem}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{fancyhdr}
+\usepackage[hidelinks]{hyperref}
+\captionsetup{font=small,labelfont=bf}
+\setlist{itemsep=2pt,topsep=4pt}
+\renewcommand{\arraystretch}{1.12}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small Design and Control of a Small-Scale Wing-in-Ground-Effect Craft}
+\fancyfoot[C]{\small Page \thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\lstset{basicstyle=\ttfamily\scriptsize,breaklines=true,frame=single,
+  numbers=none,keywordstyle=\color{blue!60!black},commentstyle=\color{gray},
+  language=C++,columns=fullflexible,keepspaces=true}
+
+\begin{document}
+\begin{titlepage}
+\centering
+\vspace*{0.8cm}
+\includegraphics[width=3.6cm]{logo.png}\\[0.5cm]
+{\Large National Institute of Technology Goa}\\[3pt]
+{\large Department of Electronics and Communication Engineering}\\[1.6cm]
+{\huge\bfseries Design and Control of a Small-Scale\\[6pt] Wing-in-Ground-Effect (Ekranoplan)\\[6pt] Prototype}\\[1.2cm]
+{\Large Minor Project Report}\\[6pt]
+{\large Third Year, Control Systems}\\[2.2cm]
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Name} & \textbf{Roll No.}\\
+\midrule
+Omprakash Jena & 24ECE1029\\
+Arpit Passi & 24ECE1004\\
+Akil Priyan & 24ECE1001\\
+\bottomrule
+\end{tabular}\\[2.2cm]
+{\large November 2026}
+\end{titlepage}
+\pagenumbering{roman}
+\setcounter{page}{1}
+\tableofcontents
+\clearpage
+\pagenumbering{arabic}
+\setcounter{page}{1}
+
+\begin{abstract}
+\noindent This report presents the design, construction and control of a small RC-scale wing-in-ground-effect (WIG) craft, or ekranoplan. A hand-built first prototype was used to check the planform, tail arrangement and proportions. The flight prototype is a foam-board delta-wing craft of 0.60\,m length and 0.55\,m span with endplates, a raised tail, an elevator servo and twin independently driven motors, designed to fly about 73\,mm above the water ($h/b\approx0.13$) at about 7\,m/s. An ESP32 flight controller with an MPU6050 inertial unit stabilises the craft while a pilot flies it from a phone web app over a Wi-Fi access point. Attitude is estimated with a gyro-integrating complementary filter. Pitch is held level by a PD law acting on the elevator, and roll and heading are held by a differential-thrust law acting on the two motors, with throttle and steering left to the pilot. The firmware provides an arm interlock, an 800\,ms link failsafe, a STOP button, over-the-air updates, live tuning and a telemetry stream. The report covers the aerodynamic rationale, the estimation and control chain, the mode logic and failsafes, and the verification plan. All gains and ground-effect numbers are design estimates until water-trial data replace them.
+\end{abstract}
+
+\noindent\textbf{Keywords:} wing-in-ground effect, ekranoplan, attitude stabilisation, complementary filter, MPU6050, differential thrust, ESP32, OpenVSP.
+
+\section{Introduction}
+A wing-in-ground-effect craft flies within about one wing span of a surface, typically water. The surface blocks part of the downwash behind the wing, which raises the pressure under it and reduces induced drag. The result is a higher lift-to-drag ratio than the same wing achieves in free air. The price is that lift and pitching moment change quickly with height. A craft that drifts too low risks spray and hull contact. A craft that climbs loses the cushion and its efficiency. Holding a stable attitude close to the surface is therefore the central control problem, and it is the focus of this project.
+
+The design goals are:
+\begin{enumerate}
+  \item Define an airframe that cruises at $h/b\approx0.13$ (about 73\,mm) at about 7\,m/s.
+  \item Estimate the ground-effect benefit and choose proportions with a documented rationale.
+  \item Hold the craft level in pitch with an elevator servo, with the throttle set by the pilot.
+  \item Estimate pitch, roll and heading reliably from an MPU6050 gyro and accelerometer.
+  \item Hold roll level and heading with the left/right motor differential, while leaving the pilot free to steer.
+  \item Operate safely, with an arm interlock, a STOP button and an 800\,ms link failsafe.
+  \item Provide a staged test plan that links bench tests, ground tests and water trials.
+\end{enumerate}
+
+The report is organised as follows. Section~2 gives the ground-effect background, Section~3 an overview of the system, and Section~4 the aerodynamic design. Section~5 describes the first aerodynamic test prototype and the flight prototype, Section~6 the digital modelling, and Section~7 the control system. Sections~8 to 10 cover verification, status and risks, and Sections~11 to 13 the discussion, future work and conclusion.
+
+\section{Background: Ground Effect and WIG Stability}
+Near a surface, the wing sees the effect of its own image below the ground plane. This weakens the trailing vortices, so the downwash angle and the induced drag fall. A widely used approximation due to Wieselsberger gives the induced-drag factor
+\begin{equation}
+\phi=\frac{(16h/b)^2}{1+(16h/b)^2},\qquad C_{D,i}=\phi\,\frac{C_L^2}{\pi\,AR\,e},
+\label{eq:wiesel}
+\end{equation}
+where $h$ is the height of the wing above the surface, $b$ the span, $AR$ the aspect ratio and $e$ the Oswald efficiency. As $h/b\to\infty$, $\phi\to1$ and free-air behaviour is recovered. As $h/b\to0$, $\phi\to0$. The approximation is a proportioning aid and does not capture the pressure-cushion effect of endplates or hull, which CFD must supply.
+
+Two features make WIG craft difficult to control. First, lift grows rapidly as height falls, and the centre of pressure moves with height, so the pitching moment depends on $h$ as well as on pitch. Second, the operating region sits close to the surface, so recovery time is short. A raised tail keeps the tailplane out of the ground-effect flow and away from spray.
+
+\section{System Overview}
+\textbf{Airframe and propulsion.} The craft is a foam-board delta-wing airframe, 0.60\,m long, with a low-aspect-ratio wing and endplates. Two motors are driven independently by 10\,kHz, 8-bit PWM channels, so the left/right thrust difference provides steering and roll/heading correction. The elevator is a hobby servo on the raised tail with a travel of $25^\circ$ to $160^\circ$ and a neutral setting of $65^\circ$.
+
+\textbf{Electronics.} An ESP32 DevKit~V1 runs all control, communication and telemetry code. An MPU6050 on the I$^2$C bus (SDA on GPIO~21, SCL on GPIO~22) measures acceleration and angular rate. The motors use GPIO~25 and 26, and the elevator servo uses GPIO~27. The ESP32 runs its own Wi-Fi access point and serves a web app that the pilot opens on a phone, so no extra radio hardware is needed. Firmware can be updated over the air.
+
+\textbf{Pilot and craft.} The pilot sets throttle, steering and elevator on the phone. The firmware adds pitch, roll and heading stabilisation on top of the pilot commands:
+
+\begin{center}
+phone web app $\xrightarrow{\text{Wi-Fi, HTTP}}$ ESP32 $\rightarrow$ [mixing + stabilisation] $\rightarrow$ twin motors + elevator servo\\[2pt]
+MPU6050 $\rightarrow$ attitude estimator (complementary filter) $\rightarrow$ stabilisation
+\end{center}
+
+\begin{table}[h]
+\centering
+\caption{Design decisions.}
+\small
+\begin{tabularx}{\textwidth}{@{}lX@{}}
+\toprule
+Area & Decision\\
+\midrule
+Airframe & Foam board, delta wing, low aspect ratio with endplates, raised tail\\
+Propulsion & Twin motors, independent PWM channels, differential thrust\\
+Flight controller & ESP32 DevKit V1 with MPU6050 and custom firmware\\
+Pitch control & Active: elevator servo, PD law on pitch angle and gyro rate\\
+Roll and heading & Active: L/R motor differential, level and heading hold\\
+Throttle and elevator & Set by the pilot (no autonomous height loop)\\
+Command link & Phone web app over an ESP32 Wi-Fi access point\\
+Safety & Arm interlock, STOP, 800\,ms failsafe in firmware; hardware cut still open\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Aerodynamic Design}
+\subsection{Reference geometry and operating point}
+\begin{table}[h]
+\centering
+\caption{Reference geometry and cruise condition.}
+\label{tab:geom}
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Parameter & Value & Note\\
+\midrule
+Fuselage length & 0.60\,m &\\
+Wingspan $b$ & 0.55\,m &\\
+Mean chord $\bar c$ & 0.15\,m &\\
+Wing area $S$ & 0.081\,m$^2$ & delta planform\\
+Aspect ratio & 3.75 & $\approx b^2/S=3.73$\\
+Endplate height & 37\,mm &\\
+Cruise height $h$ & 73\,mm & $h/b=0.133$\\
+Airspeed $V$ & 7\,m/s &\\
+Dynamic pressure $q$ & 30.0\,Pa & $\tfrac12\rho V^2$, $\rho=1.225$\,kg/m$^3$\\
+Reynolds number (chord) & $\approx7\times10^{4}$ & $V\bar c/\nu$, $\nu\approx1.5\times10^{-5}$\,m$^2$/s\\
+Pitch trim & $0^\circ$ & zeroed in flight attitude with the ZERO control\\
+\bottomrule
+\end{tabular}
+\end{table}
+The Reynolds number is low, so laminar separation is a real concern on a foam surface. Two quantities are useful when the final mass is known. First, the lift available is $L=qSC_L=2.43\,C_L$\,N, so every 0.1 of $C_L$ supports about 25\,g. Second, the cruise lift coefficient needed is $C_L=mg/(qS)$.
+
+\subsection{Ground-effect estimate at cruise}
+Evaluating Eq.~(\ref{eq:wiesel}) at $h/b=0.133$ gives $\phi\approx0.82$, so induced drag is about 18\,\% lower than in free air. Table~\ref{tab:phi} and Fig.~\ref{fig:phi} show how quickly the benefit changes with height.
+
+\begin{table}[h]
+\centering
+\caption{Wieselsberger induced-drag factor versus relative height ($b=0.55$\,m).}
+\label{tab:phi}
+\small
+\begin{tabular}{@{}cccc@{}}
+\toprule
+$h/b$ & $h$ (mm) & $\phi$ & Induced-drag reduction\\
+\midrule
+0.05 & 28 & 0.39 & 61\,\%\\
+0.10 & 55 & 0.72 & 28\,\%\\
+0.133 (cruise) & 73 & 0.82 & 18\,\%\\
+0.20 & 110 & 0.91 & 9\,\%\\
+0.30 & 165 & 0.96 & 4\,\%\\
+0.50 & 275 & 0.99 & 1.5\,\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.82\textwidth]{phi.pdf}
+\caption{Induced-drag factor $\phi$ from Eq.~(\ref{eq:wiesel}). The cruise point sits near the knee of the curve, below which the response becomes strongly nonlinear. The shaded blue band is the proposed target band.}
+\label{fig:phi}
+\end{figure}
+
+\subsection{What the model showed}
+\begin{itemize}
+  \item Endplate height matters even at low $h/b$.
+  \item The ground-effect cushion strengthens sharply below $h/b$ of roughly 0.1 to 0.15, so cruise height should be chosen relative to span and chord, not in absolute terms.
+  \item Small height errors near the knee change drag and lift noticeably, which sets the pitch accuracy the stabiliser must reach.
+\end{itemize}
+Aspect ratio for the swept, tapered planform should be taken as $b^2/S$ from the CAD planform area before the figures above are used for final sizing.
+
+\section{Prototypes}
+\subsection{First prototype: aerodynamic test model}
+The first prototype is a hand-built model made to test the aerodynamics of the configuration before the CAD geometry was frozen. It was used to check the swept delta planform, the tail arrangement and the overall proportions by eye and by hand. It is covered in tan adhesive film. Figures~\ref{fig:model}(a) and (b) show two views: the broad swept wing planform, the central vertical fin and the horizontal stabiliser mounted on top of the fin. The model confirms that the tailplane sits well above the wing plane and therefore above the ground-effect and spray region. It carries no instruments and is a visual and handling aid only, not a substitute for the VSPAERO and CFD results.
+
+\begin{figure}[h]
+\centering
+\begin{subfigure}[b]{0.46\textwidth}\centering
+\includegraphics[width=\textwidth]{model_a.png}\caption{Three-quarter view: wing planform, fin and tail.}\end{subfigure}\hfill
+\begin{subfigure}[b]{0.46\textwidth}\centering
+\includegraphics[width=\textwidth]{model_b.png}\caption{Side-rear view: tail height above the wing.}\end{subfigure}
+\caption{First prototype: hand-built aerodynamic test model.}
+\label{fig:model}
+\end{figure}
+
+\subsection{Flight prototype}
+The flight prototype is a 0.60\,m $\times$ 0.55\,m foam-board delta-wing craft with endplates, a raised tail, an elevator servo (25--160$^\circ$), twin motors with differential thrust, and the ESP32 and MPU6050 electronics mounted on the centreline. Figure~\ref{fig:proto} shows it during ground testing with the phone remote open next to it. The hull is fabricated and the craft is in ground testing. Water trials have not yet been completed.
+
+\begin{figure}[h]
+\centering
+\begin{subfigure}[b]{0.56\textwidth}\centering
+\includegraphics[width=\textwidth]{proto_top.png}\caption{Top view with the phone remote UI.}\end{subfigure}\hfill
+\begin{subfigure}[b]{0.38\textwidth}\centering
+\includegraphics[width=\textwidth]{proto_rear.png}\caption{Rear view: tail and electronics.}\end{subfigure}
+\caption{Flight prototype during ground testing.}
+\label{fig:proto}
+\end{figure}
+
+Figure~\ref{fig:flight} shows the craft in a low-level test run, flying just above the ground surface with the motors running. The delta planform with its endplates, the raised tail on the centreline and the electronics bay are visible.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.9\textwidth]{flight.jpg}
+\caption{Flight prototype in a low-level test run just above the ground.}
+\label{fig:flight}
+\end{figure}
+
+\section{Digital Modelling and CFD}
+\textbf{OpenVSP and CAD.} An OpenVSP model and a CAD model of the airframe exist. The OpenVSP model is the source for VSPAERO sweeps of lift, drag and pitching moment versus height and pitch, and its work is recorded as done in the project status.
+
+\textbf{CFD observations.} Surface-pressure plots near a ground plane show stagnation pressure at the nose, a suction band behind the nose, and higher pressure on the lower wing surface than on the upper. These are single-condition checks. The lift, drag and pitching-moment trends against $h/b$ and pitch that a controller design needs must come from repeated runs at several heights and pitch angles. Until that plant model is available the control gains are starting values that are tuned live on the craft (Section~\ref{sec:tune}).
+
+\section{Control System Design}
+\subsection{Why attitude control matters, and how fast it must act}
+In ground effect, lift and pitching moment change quickly with height, and the craft has little room for error. To first order, and neglecting ground-effect coupling, the climb rate follows the flight-path angle $\gamma$:
+\begin{equation}
+\dot h\approx V\sin\gamma\approx V\gamma.
+\label{eq:hdot}
+\end{equation}
+At $V=7$\,m/s, a flight-path error of $1^\circ$ gives $\dot h\approx122$\,mm/s. A craft at 73\,mm could leave the intended band in well under a second. This is why the attitude estimator and pitch loop run as fast as the hardware allows (up to 200\,Hz), and why pitch is the first quantity stabilised: pitch sets $\gamma$, and height is the integral of $V\gamma$.
+
+\subsection{Control architecture}
+The controller is pilot-assisted. There is no height sensor and no height loop. The pilot flies the craft and the firmware keeps its attitude level, using two parallel loops, shown in Fig.~\ref{fig:ctrl}:
+\begin{itemize}
+  \item \textbf{Pitch loop (elevator).} A PD law trims the elevator servo about the pilot's elevator setting so that the pitch angle stays at a target of $0^\circ$ (zeroed level).
+  \item \textbf{Roll and heading loop (motors).} A saturating proportional law adds a left/right throttle difference to the pilot's steering command to keep the craft level in roll and, when the steering stick is centred, to hold the heading.
+  \item \textbf{Throttle} is entirely under pilot control.
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[>=Latex,
+  blk/.style={draw,rounded corners=1pt,minimum height=9mm,minimum width=24mm,align=center,font=\footnotesize},
+  sm/.style={draw,circle,inner sep=0pt,minimum size=4.5mm,font=\scriptsize},
+  lab/.style={font=\scriptsize,align=center}]
+\node[blk] (pit) at (0,2) {Pitch PD\\[-1pt]{\scriptsize deadband, LP, slew}};
+\node[sm] (s1) at (3.3,2) {+};
+\node[blk] (srv) at (5.6,2) {Elevator\\[-1pt]servo};
+\node[blk] (rol) at (0,0) {Roll / heading\\[-1pt]{\scriptsize saturating P}};
+\node[sm] (s2) at (3.3,0) {+};
+\node[blk] (mix) at (5.6,0) {L/R motor\\[-1pt]mix};
+\node[blk,minimum height=34mm,minimum width=22mm] (af) at (9.2,1) {WIG\\airframe};
+\node[blk,minimum width=62mm] (est) at (4.5,-2.7) {Attitude estimator: MPU6050 + complementary filter};
+\node[lab] at (0,3.15) {$\theta_{\rm target}=0^\circ$};
+\node[lab] at (0,-1.15) {$\phi_{\rm ref}=0^\circ,\ \psi_{\rm set}$};
+\node[lab] (pe) at (3.3,3.2) {pilot elevator};
+\node[lab] (ps) at (3.3,-1.15) {pilot steer};
+\node[lab] (pt) at (5.6,-1.15) {pilot throttle};
+\draw[->] (pit) -- (s1); \draw[->] (s1) -- (srv); \draw[->] (pe) -- (s1);
+\draw[->] (rol) -- (s2); \draw[->] (s2) -- (mix); \draw[->] (ps) -- (s2);
+\draw[->] (pt) -- (mix);
+\draw[->] (srv) -- (srv -| af.west);
+\draw[->] (mix) -- (mix -| af.west);
+\draw[->] (est.west) -- ++(-2.7,0) coordinate (fb) -- (fb |- pit) -- (pit.west);
+\draw[->] (fb |- rol) -- (rol.west);
+\fill (fb |- rol) circle (1pt);
+\draw[->] (af.east) -- ++(0.9,0) coordinate (ob) -- (ob |- est) -- (est.east);
+\node[lab,anchor=south] at ($(ob)+(0,0.05)$) {$\theta,\phi,\psi,\omega$};
+\node[lab,anchor=east] at ($(fb)+(-0.05,0.7)$) {$\hat\theta,\hat\phi,\hat\psi$};
+\end{tikzpicture}
+\caption{Control structure. The pitch loop trims the elevator about the pilot setting. The roll/heading loop and the pilot steering command are summed into a left/right motor differential on top of the pilot throttle.}
+\label{fig:ctrl}
+\end{figure}
+
+\begin{table}[h]
+\centering
+\caption{Loop table, with values taken from the firmware.}
+\label{tab:loops}
+\small
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+\toprule
+Loop & Output & Rate & Starting values (untuned)\\
+\midrule
+Pitch (elevator) & Servo correction about pilot setting, limited to $\pm20^\circ$, slew $8^\circ$ per 20\,ms & Computed at the IMU rate (up to 200\,Hz); servo written at up to 50\,Hz & $K_p=0.6$, $K_d=0.08$, no integral; deadband $1.0^\circ$\\
+Roll level (motors) & L/R differential, 18--30\,\% of full scale & Once per command from the phone (about 10\,Hz) & Deadband $1.8^\circ$, full authority at $25^\circ$\\
+Heading hold (motors) & L/R differential, 14--24\,\% of full scale, only when the steer stick is centred & Once per command (about 10\,Hz) & Deadband $3^\circ$, full authority at $40^\circ$\\
+Throttle & Both motors & Pilot & Pilot-set, throttle limit slider\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Attitude estimator}
+The MPU6050 is configured with its digital low-pass filter at about 42\,Hz, a gyro range of $\pm500^\circ$/s (65.5\,LSB per $^\circ$/s) and an accelerometer range of $\pm2$\,g. It is read over I$^2$C at 100\,kHz, with a 20\,ms bus time-out, as a 14-byte burst, and the estimator is updated at most every 5\,ms (200\,Hz). Three steps are applied.
+\begin{enumerate}
+  \item \textbf{Gyro bias.} At start-up 400 samples are averaged to give the zero-rate offset of each axis. While the board is still (all rates below $1.5^\circ$/s, acceleration between 0.93\,g and 1.07\,g, motors not driving) the offset keeps being re-learned with a time constant of about 10\,s, and yaw rate below $0.25^\circ$/s is treated as zero. This stops slow heading creep.
+  \item \textbf{Gyro integration.} Pitch, roll and heading are integrated from the bias-corrected rates using the measured step time $dt$: $\theta\leftarrow\theta+\omega\,dt$. Heading is kept in $[0^\circ,360^\circ)$.
+  \item \textbf{Complementary correction.} If the acceleration magnitude is between 0.8\,g and 1.2\,g, pitch and roll are pulled towards the accelerometer angles
+\begin{equation}
+\hat\theta\leftarrow\alpha\hat\theta+(1-\alpha)\theta_{acc},\qquad
+\theta_{acc}=\tan^{-1}\!\frac{a_x}{\sqrt{a_y^2+a_z^2}},\quad
+\phi_{acc}=\tan^{-1}\!\frac{a_y}{a_z}.
+\label{eq:cf}
+\end{equation}
+\end{enumerate}
+The filter weight $\alpha=0.995$ was raised from 0.98 so the estimate trusts the gyro more and ignores acceleration caused by motor thrust. With $T=5$\,ms, the time constant is $\tau=-T/\ln\alpha\approx1.0$\,s and the crossover is about $1/(2\pi\tau)\approx0.16$\,Hz. Below this frequency the estimate follows the accelerometer, and above it the gyro. For comparison, $\alpha=0.98$ gives $\tau\approx245$\,ms and a crossover near 0.65\,Hz. The value can be changed live between 0.90 and 0.9995 from the tuning panel. Heading has no absolute reference, because it comes from gyro integration alone, and it drifts slowly. A magnetometer or Kalman filter is planned to bound this drift.
+
+The pilot can zero the level and heading at any time. Doing so stores the current pitch and roll as offsets, so that they become the $0^\circ$ reference, and sets the heading to $0^\circ$.
+
+\subsection{Pitch stabiliser (elevator)}
+The pitch loop is a PD law acting on the angle error, with the derivative taken from the filtered gyro pitch rate so that it does not kick when the target changes. With $e=\theta_{target}-(\hat\theta-\theta_{off})$ and a continuous deadband $\epsilon=1.0^\circ$ (the error is reduced towards zero by $\epsilon$ rather than switched off, so there is no step at the edge),
+\begin{equation}
+u=\mathrm{sat}_{\pm20^\circ}\!\big[\,s_p\,(K_p\,e_{db}-K_d\,\dot{\hat\theta}_f)\,\big],\qquad
+\dot{\hat\theta}_f\leftarrow\dot{\hat\theta}_f+\beta(\dot{\hat\theta}-\dot{\hat\theta}_f),
+\label{eq:pitch}
+\end{equation}
+where $s_p=\pm1$ sets the elevator direction, $K_p=0.6$ servo degrees per degree of pitch error, $K_d=0.08$ servo degrees per degree/s, and $\beta=0.2$ is the rate smoothing. The output is then smoothed with a first-order filter ($\gamma=0.3$), slew-limited to $8^\circ$ per servo update, and added to the pilot setting:
+\begin{equation}
+\delta_e=\mathrm{clamp}_{[25^\circ,160^\circ]}\big(\delta_{pilot}+c_{applied}\big).
+\end{equation}
+The servo is written at most every 20\,ms, since a hobby servo reads its PWM at 50\,Hz anyway. At 200\,Hz the rate filter has a time constant of about 22\,ms (7\,Hz) and the output filter about 14\,ms. The correction acts only while the craft is armed and the IMU is healthy. Otherwise the target is zero and the correction decays, so the elevator returns to the pilot setting.
+
+\subsection{Roll level and heading hold (motors)}
+Both corrections are added to the pilot steering as a left/right differential, and they are active only when the throttle is above the 5/255 deadband. All limits below are in counts of the 8-bit throttle, where 1\,\% of full scale is 2.55 counts and $t$ is the throttle (0--255).
+
+\textbf{Roll level.} With $e_\phi=-(\hat\phi-\phi_{off})$ and a deadband of $1.8^\circ$,
+\begin{equation}
+c_\phi=s_\phi\,\mathrm{sgn}(e_\phi)\,\min\!\Big(\tfrac{|e_\phi|}{25^\circ},1\Big)\,A_\phi(t)\cdot2.55,\qquad A_\phi=18+12\,\tfrac{t}{255}\ [\%].
+\end{equation}
+
+\textbf{Heading hold.} When the steering command is inside $\pm12$ units, the current heading is captured as the set point $\psi_{set}$ on the first pass. With $e_\psi=\mathrm{wrap}_{180}(\psi_{set}-\hat\psi)$ and a deadband of $3^\circ$,
+\begin{equation}
+c_\psi=s_\psi\,\mathrm{sgn}(e_\psi)\,\min\!\Big(\tfrac{|e_\psi|}{40^\circ},1\Big)\,A_\psi(t)\cdot2.55,\qquad A_\psi=14+10\,\tfrac{t}{255}\ [\%].
+\end{equation}
+If the stick moves outside the window the hold is released and the craft steers freely. Releasing the stick captures and holds the new heading. The heading sign $s_\psi=-1$ is inverted so that the correction turns the craft back towards the set point, and the pitch, roll and steer signs are single constants that can be flipped if a correction pushes the craft the wrong way.
+
+\subsection{Mixing and pilot interface}
+The pilot steering command $s\in[-100,100]$ is converted to a differential and combined with the corrections:
+\begin{equation}
+d=s_s\,\frac{s}{100}\,G\,255+c_\phi+c_\psi,\qquad
+\mathrm{out}_L=\mathrm{clamp}_{[0,255]}(t+d),\quad
+\mathrm{out}_R=\mathrm{clamp}_{[0,255]}(t-d),
+\end{equation}
+with a steering gain $G=0.5$. The pilot always has priority, since the corrections are small relative to the stick range. The web app scales the steering stick by a steer-authority setting (default 60\,\%) and adds a trim offset before sending it, and it scales the throttle by a throttle-limit slider.
+
+\subsection{Mode logic and failsafes}
+Only two states exist in firmware, \emph{disarmed} and \emph{armed}. The other phases of a run are distinguished by what the pilot does with the controls, as in Fig.~\ref{fig:mode} and Table~\ref{tab:modes}.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[>=Latex,
+  st/.style={draw,rounded corners=2pt,minimum height=9mm,minimum width=28mm,align=center,font=\footnotesize},
+  lab/.style={font=\scriptsize,align=center}]
+\node[st] (d) at (0,0) {Disarmed};
+\node[st] (a) at (5,0) {Armed\\[-1pt]{\scriptsize motors off}};
+\node[st] (r) at (10,0) {Armed, running\\[-1pt]{\scriptsize taxi / take-off / cruise}};
+\node[st,dashed] (f) at (5,-2.2) {Failsafe: motors cut};
+\draw[->] (d) -- node[above,lab]{ARM at zero\\throttle} (a);
+\draw[->] (a.20) -- node[above,lab]{throttle $\ge5$} (r.160);
+\draw[->] (r.200) -- node[below,lab]{throttle $<5$} (a.340);
+\draw[->,dashed] (a) -- (f);
+\draw[->,dashed] (r.south) |- (f.east);
+\draw[->,dashed] (f.west) -| (d.south);
+\node[lab,anchor=west] at (5.1,-1.1) {triggers};
+\end{tikzpicture}
+\caption{Mode sequence. Dashed arrows are the failsafe path, which is possible from any armed state.}
+\label{fig:mode}
+\end{figure}
+
+\begin{table}[h]
+\centering
+\caption{Mode logic.}
+\label{tab:modes}
+\small
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}p{4.1cm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Mode & Entry & Behaviour\\
+\midrule
+Idle / armed & ARM, accepted only at zero throttle & Motors off, elevator at the pilot setting (neutral $65^\circ$), pitch stabiliser active\\
+Water taxi & Throttle above the 5/255 deadband & Steering by L/R differential, roll level and heading hold active\\
+Take-off & Pilot raises the elevator ($25$--$160^\circ$) & Pitch auto-level active about the pilot setting\\
+Cruise & Pilot-set throttle, steer stick centred & Pitch, roll level and heading hold all active\\
+Failsafe & See triggers below & Motors cut, disarmed; elevator reverts to the pilot setting\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{Failsafe triggers.}
+\begin{itemize}
+  \item No control command received for 800\,ms while armed.
+  \item STOP pressed, or the arm command withdrawn (the app sends arm $=0$).
+  \item Three missed heartbeats in the app: it disarms locally and stops commanding, which in turn trips the 800\,ms timeout.
+  \item Start of an over-the-air update.
+\end{itemize}
+The failsafe sets both motor PWM outputs to zero, clears the armed state and the heading hold, and lets the elevator correction decay. It does not move the elevator to a safe position. The telemetry and ping requests do not refresh the failsafe timer, so a laptop watching telemetry cannot keep the craft armed. The cut is in firmware and runs in the same loop as everything else. A hardware motor cut independent of the ESP32 has still to be designed.
+
+\subsection{Remote app, tuning and telemetry}
+\label{sec:tune}
+The ESP32 hosts a single-page web app. The pilot sees link and IMU status, ARM and STOP buttons, a throttle slider with a limit marker, a steering slider, a spring-return elevator control (with an option to hold it), an artificial-horizon ball with pitch, roll and heading read-outs, and the left and right motor outputs. Keyboard control is also supported for bench work. The app sends a command heartbeat every 100\,ms with a 350\,ms request time-out. Table~\ref{tab:api} lists the HTTP endpoints.
+
+\begin{table}[h]
+\centering
+\caption{Firmware HTTP endpoints.}
+\label{tab:api}
+\small
+\begin{tabularx}{\textwidth}{@{}lX@{}}
+\toprule
+Endpoint & Purpose\\
+\midrule
+\texttt{/} & Serves the web app\\
+\texttt{/ctl} & Heartbeat: sets throttle, steering and arm; returns arm state, motor outputs, elevator angle, IMU health, pitch, roll and heading\\
+\texttt{/servo} & Sets the pilot elevator angle\\
+\texttt{/zero} & Zeros pitch and roll offsets and the heading\\
+\texttt{/tune} & Reads or sets the pitch-loop parameters (values are clamped; they do not touch the failsafe)\\
+\texttt{/telem} & Returns new telemetry samples since a given sequence number\\
+\texttt{/ping} & Connection check\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{Live tuning.} Nine parameters can be changed from sliders while the craft is armed or on the bench, and the app prints them as C constants so that good values can be copied into the firmware. Changes are lost at reboot, so the compiled defaults are always the safe starting point.
+
+\begin{table}[h]
+\centering
+\caption{Live-tunable parameters (defaults and firmware clamp limits).}
+\small
+\begin{tabular}{@{}llcc@{}}
+\toprule
+Parameter & Meaning & Default & Clamp\\
+\midrule
+\texttt{PITCH\_KP} & Elevator deg per deg of pitch error & 0.6 & 0 to 3\\
+\texttt{PITCH\_KD} & Elevator deg per deg/s (damping) & 0.08 & 0 to 1\\
+\texttt{PITCH\_RATE\_LP} & Gyro-rate smoothing & 0.2 & 0.02 to 1\\
+\texttt{PITCH\_OUT\_LP} & Servo-output smoothing & 0.3 & 0.02 to 1\\
+\texttt{PITCH\_DEADBAND} & Continuous deadband (deg) & 1.0 & 0 to 5\\
+\texttt{PITCH\_MAX\_CORR} & Maximum correction (deg) & 20 & 0 to 45\\
+\texttt{PITCH\_TARGET} & Pitch target (deg) & 0 & $-10$ to 10\\
+\texttt{CORR\_MAX\_STEP} & Slew limit (deg per 20\,ms) & 8 & 1 to 30\\
+\texttt{CF\_ALPHA} & Complementary-filter gyro trust & 0.995 & 0.90 to 0.9995\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Telemetry.} A ring buffer holds 64 samples taken every 25\,ms (40\,Hz, about 1.6\,s of history). Each sample records a time stamp, the age of the last command, throttle and steering command, the motor outputs, the elevator and pilot-elevator angles, the arm, IMU and heading-hold flags, pitch, roll, heading, yaw rate, and the raw accelerations and gyro rates. A client polls \texttt{/telem?since=N} and receives up to eight new samples per reply. This stream is the source of the loop-timing, drift and step-response data in the verification plan.
+
+\subsection{Implementation notes and design review}
+The firmware runs the web server, over-the-air update handler, IMU update and telemetry sampling in one cooperative loop on the ESP32, with the PWM generated by the LEDC hardware. The integration step is measured with \texttt{micros()}, so timing jitter does not bias the angle integration, but it does change how often the loops run. The Wi-Fi stack and web server share that loop, so timing is not deterministic. Five points should be checked on the bench and in the first water trials.
+\begin{enumerate}
+  \item \textbf{Roll and heading run at command rate.} The motor mixing and the roll and heading corrections are evaluated inside the \texttt{/ctl} handler, so they update only when a heartbeat arrives, at about 10\,Hz, and not at the 200\,Hz of the estimator. This limits the bandwidth of the roll and heading loops. Moving the mixing into the main loop, using the latest pilot command, is the obvious fix.
+  \item \textbf{Smoothing depends on call rate.} The pitch output filter is advanced every time the stabiliser function is called, and that function is also called from the HTTP handlers, so the effective output time constant varies with traffic. The filter should be advanced only on the 5\,ms IMU tick.
+  \item \textbf{Pitch stabiliser is active at zero throttle.} It runs whenever the craft is armed. This is useful for bench checks but means the elevator moves with the craft on the ground.
+  \item \textbf{No integral action.} The pitch law is PD, so a steady pitch offset caused by a thrust line or centre-of-gravity error is reduced but not removed. The pitch-target slider is the manual trim, and an integral term with anti-windup is a candidate addition.
+  \item \textbf{Open access point.} Anyone who joins the craft's Wi-Fi network can open the app and arm it, and the network name and password are fixed in the source. This is acceptable for bench work but should be revisited before public demonstrations.
+\end{enumerate}
+
+\subsection{Upgrade path: height hold}
+A cascaded height hold is the intended extension once a height sensor is fitted. An outer height loop would command a pitch angle within a limited band about the trim, and the existing pitch loop would act as its inner loop, kept several times faster than the outer loop. Height would come from a time-of-flight rangefinder fused with the IMU in a complementary filter, with outlier rejection against spray and wave faces, slant-range correction ($r=d\cos\theta$) and a range-dropout failsafe. Gains would have to be set for the 0.60\,m craft from the plant model. Higher-end options (throttle, elevator and flap control, LQR, MPC) are needed only if a PID cascade cannot hold height over chop.
+
+\section{Verification Plan}
+\subsection{Tuning procedure}
+\begin{enumerate}
+  \item Calibrate the IMU on a level surface and record the gyro bias, then zero level and heading.
+  \item Check each correction sign on the bench by tilting and turning the craft, with the propellers clear and the throttle limit low, and flip the sign constants if needed.
+  \item Tune the pitch loop with the live sliders: start from the defaults, raise $K_p$ until the elevator responds crisply, then raise $K_d$ to remove overshoot, and use the pitch-target slider if the craft keeps sinking.
+  \item Check the failsafe by cutting the link while armed, and confirm the motors stop within the 800\,ms timeout.
+  \item Verify on the water in steps: taxi, low-speed hops, then full cruise with a tether or chase boat.
+\end{enumerate}
+
+\subsection{Test ladder}
+\begin{table}[h]
+\centering
+\caption{Test ladder from bench to water trials.}
+\small
+\begin{tabularx}{\textwidth}{@{}cl>{\raggedright\arraybackslash}X@{}}
+\toprule
+Step & Task & Done when\\
+\midrule
+1 & Plant model and cascade simulation & Lift, drag and moment trends vs.\ $h/b$ available; loop behaviour checked in simulation\\
+2 & IMU calibration and bench tests & Bias, drift and attitude accuracy measured; correction signs verified\\
+3 & Firmware, web UI and telemetry bring-up & Loop timing, failsafe and telemetry verified\\
+4 & Low-speed hops, then cruise & Craft held within the target band\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Proposed acceptance criteria}
+The target band is $73\pm18$\,mm, which corresponds to $h/b=0.10$ to $0.167$ and keeps the craft out of the strongly nonlinear region below $h/b=0.1$. The values in Table~\ref{tab:accept} are to be recorded at the project demonstration, with the telemetry stream supplying most of them.
+
+\begin{table}[h]
+\centering
+\caption{Acceptance metrics to be completed from test data.}
+\label{tab:accept}
+\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{4.4cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{3cm}@{}}
+\toprule
+Metric & Target (proposed) & Measured\\
+\midrule
+Height during cruise & $73\pm18$\,mm & \\
+Pitch error in cruise & Held near level; RMS from telemetry & \\
+Roll error in cruise & Held near level; RMS from telemetry & \\
+Heading drift at rest & Small over a run; measured on bench & \\
+Estimator and control update rate & Measured from telemetry time stamps & \\
+Failsafe response to link loss & Motors off within 800\,ms; no hull strike & \\
+STOP response & Motors off at the next command & \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Project Status}
+\begin{table}[h]
+\centering
+\caption{Project status.}
+\small
+\begin{tabularx}{\textwidth}{@{}lll@{}}
+\toprule
+Area & Status & Evidence / next gate\\
+\midrule
+Airframe / CAD & Built & 0.60\,m $\times$ 0.55\,m foam-board prototype\\
+Physical model & Ground testing & Figs.~\ref{fig:model}, \ref{fig:proto}\\
+OpenVSP / CFD & Done & Single-condition checks; sweeps feed gain choice\\
+Control design & Implemented & Pitch, roll, heading in firmware; gains untuned\\
+Remote app and telemetry & Implemented & Web app, live tuning, 40\,Hz telemetry\\
+Safety switch & Software only & Hardware cut still to be added\\
+Hull fabrication & Done & Water trials next\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Risks}
+\begin{table}[h]
+\centering
+\caption{Risk register.}
+\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.8cm}>{\raggedright\arraybackslash}p{3.2cm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Risk & Effect & Mitigation\\
+\midrule
+No height sensor; pitch-only stabilisation & Height drifts outside the band & Pilot judges height by eye; add a rangefinder and height loop (Section~7.10)\\
+Ground-effect nonlinearity below $h/b=0.1$ & Loop too aggressive & Pitch slew and correction limits; tune live from low gains\\
+Accelerometer corrupted by thrust and manoeuvres & Wrong level reference & Gyro-heavy filter ($\alpha=0.995$), 0.8--1.2\,g gate\\
+Heading drift (no magnetometer) & Hold turns the craft slowly & Re-zero before each run; add magnetometer or Kalman filter\\
+Wi-Fi link loss or latency spike & Loss of control & 800\,ms failsafe, three-miss app disarm, low throttle limit\\
+Firmware failsafe only & A firmware lock-up leaves PWM running & Add a hardware motor cut; I$^2$C time-out already limits stalls\\
+Low roll/heading loop rate & Weak or late correction & Move mixing out of the command handler\\
+Limited motor authority & Cannot recover from large disturbances & More powerful brushless motors (upgrade path)\\
+Motors or electronics wetted & Loss of craft & Mount above spray line, seal electronics, hardware safety cut\\
+Approximate physics mistaken for real data & Wrong design choices & Treat proportions model as a guide; confirm with VSPAERO and water trials\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Discussion}
+\textbf{Strengths:} a working prototype with a tested hull; an estimator that tolerates acceleration spikes through its gate and gyro-heavy weighting; independent pitch and roll/heading loops; an explicit arm interlock and failsafe set; a remote app with live tuning and telemetry that shortens the tuning loop; and a physical model that was used to check geometry before fabrication.
+
+\textbf{Limitations:} all gains and ground-effect numbers are estimates; the proportions model is not CFD and CFD so far covers one condition; there is no height sensing; heading is unbounded gyro integration; roll and heading act at command rate; the pitch law has no integral term; the safety cut is in firmware only; and no water trial data exist yet.
+
+\section{Future Work}
+Complete the VSPAERO and CFD $h/b$ and pitch sweeps and extract a plant model; run the bench, ground and water test ladder and record Table~\ref{tab:accept}; move the motor mixing into the main loop and advance the output filter on the IMU tick only; add integral action to pitch; add a magnetometer or Kalman filter for heading; design the hardware safety cut; fit a rangefinder and add the height loop; and fit more powerful brushless motors for better control authority, which would allow stable flights and autonomous waypoint missions. If a PID cascade proves inadequate, move to the LQR or MPC options.
+
+\section{Conclusion}
+A hand-built aerodynamic test model and a working small-scale WIG flight prototype have been built: a 0.60\,m $\times$ 0.55\,m foam-board airframe, a ground-effect estimate that fixes the cruise height at $h/b=0.133$ (73\,mm at 7\,m/s), an ESP32 controller with an MPU6050 attitude estimator, pitch stabilisation through the elevator, roll and heading control through differential thrust, a phone web remote with live tuning and telemetry, and a set of failsafes. A height loop is the planned extension. Water trials remain, and the gains and aerodynamic numbers must be replaced by test data before the design is frozen.
+
+\appendix
+\section{Key Parameters}
+\begin{table}[h]
+\centering
+\caption{Summary of key parameters.}
+\small
+\begin{tabularx}{\textwidth}{@{}lXl@{}}
+\toprule
+Block & Parameter & Value\\
+\midrule
+Geometry & Length / span / mean chord & 0.60\,m / 0.55\,m / 0.15\,m\\
+Cruise & Height, $h/b$, speed, dynamic pressure & 73\,mm, 0.133, 7\,m/s, 30.0\,Pa\\
+Trim & Pitch trim & $0^\circ$ (zeroed)\\
+Elevator & Range, neutral & $25$--$160^\circ$, $65^\circ$\\
+Motors & PWM frequency, resolution & 10\,kHz, 8 bit\\
+Estimator & Update rate, filter weight $\alpha$, accel gate & $\le200$\,Hz, 0.995, 0.8--1.2\,g\\
+Pitch loop & $K_p$, $K_d$, deadband, limit & 0.6, 0.08, $1.0^\circ$, $\pm20^\circ$\\
+Roll loop & Deadband, full-authority error, authority & $1.8^\circ$, $25^\circ$, 18--30\,\%\\
+Heading loop & Deadband, full-authority error, authority & $3^\circ$, $40^\circ$, 14--24\,\%\\
+Steering & Gain, stick window for heading hold & 0.5, $\pm12$\\
+Throttle & Deadband & 5/255\\
+Link & App heartbeat, request time-out, failsafe & 100\,ms, 350\,ms, 800\,ms\\
+Telemetry & Rate, history, samples per reply & 40\,Hz, 64 samples, 8\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Firmware Excerpt: Pitch Stabiliser and Motor Mixing}
+The listing below is the core of the firmware (trimmed). The pitch stabiliser runs from the IMU update, and the mixing runs inside the command handler.
+\begin{lstlisting}
+// PD pitch stabiliser: P on angle error, D on gyro pitch rate
+void updateStabilizedServo() {
+  float target = 0.0f;
+  if (armed && imuOk) {
+    float err = PITCH_TARGET - (imuPitch - pitchOff);
+    if (err > PITCH_DEADBAND)       err -= PITCH_DEADBAND;   // continuous deadband
+    else if (err < -PITCH_DEADBAND) err += PITCH_DEADBAND;
+    else                            err = 0;
+    target = PITCH_SERVO_SIGN * (PITCH_KP * err - PITCH_KD * lastPitchRate);
+    target = constrain(target, -PITCH_MAX_CORR, PITCH_MAX_CORR);
+  }
+  pitchCorrF += PITCH_OUT_LP * (target - pitchCorrF);        // smooth output
+  // ... write servo at most every SERVO_UPDATE_MS (20 ms) ...
+  corrApplied += constrain(pitchCorrF - corrApplied,
+                           -CORR_MAX_STEP, CORR_MAX_STEP);   // slew limit
+  int targetDeg = constrain((int)roundf(pilotServoDeg + corrApplied),
+                            SERVO_MIN_DEG, SERVO_MAX_DEG);
+  if (targetDeg != servoDeg) writeServo(targetDeg);
+}
+
+// Motor mixing inside handleCtl(): pilot steer + roll level + heading hold
+float pilotDiff = STEER_MOTOR_SIGN * (s / 100.0f) * STEER_GAIN * 255.0f;
+float diff = pilotDiff + rollCorr + hdgCorr;
+outL = constrain((int)(t + diff), 0, 255);
+outR = constrain((int)(t - diff), 0, 255);
+
+// Failsafe in loop()
+if (FAILSAFE_MS > 0 && armed && (millis() - lastCmdMs > FAILSAFE_MS))
+  killMotors();
+\end{lstlisting}
+
+\begin{thebibliography}{9}
+\bibitem{wies} C. Wieselsberger, ``Wing resistance near the ground,'' NACA Technical Memorandum No.~77, 1922.
+\bibitem{rozh} K. V. Rozhdestvensky, \emph{Aerodynamics of a Lifting System in Extreme Ground Effect}, Springer, 2000.
+\bibitem{case} Wing-in-ground-effect craft: a case study in aerodynamics. \url{https://www.researchgate.net/publication/328488102}
+\bibitem{rev} Determination of aerodynamic and flight performance characteristics of WIG craft: a review. \url{https://www.scribd.com/document/885891208}
+\bibitem{wiley} WIG craft height and attitude control, Wiley Online Library, 2022. \url{https://onlinelibrary.wiley.com/doi/10.1155/2022/3839100}
+\bibitem{am} K. J. {\AA}str{\"o}m and R. M. Murray, \emph{Feedback Systems: An Introduction for Scientists and Engineers}, Princeton University Press, 2008.
+\bibitem{vsp} NASA OpenVSP and VSPAERO documentation. \url{https://openvsp.org}
+\bibitem{mpu} InvenSense, \emph{MPU-6000 and MPU-6050 Product Specification}.
+\bibitem{esp} Espressif Systems, \emph{ESP32 Technical Reference Manual}.
+\end{thebibliography}
+\end{document}
